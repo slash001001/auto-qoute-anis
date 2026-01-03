@@ -1,0 +1,897 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id                     String                   @id @default(cuid())
+  email                  String                   @unique
+  name                   String?
+  passwordHash           String
+  isActive               Boolean                  @default(true)
+  deletedAt              DateTime?
+  // MFA (TOTP)
+  totpSecretEnc          String?
+  totpEnabledAt          DateTime?
+  managerUserId          String?
+  createdAt              DateTime                 @default(now())
+  updatedAt              DateTime                 @updatedAt
+  auditLogs              AuditLog[]
+  generatedDocuments     GeneratedDocument[]
+  quotations             Quotation[]              @relation("QuotationCreatedBy")
+  quotationEmails        QuotationEmail[]
+  quotationStatusActions QuotationStatusHistory[] @relation("QuotationStatusActor")
+  technicalReviews       Quotation[]              @relation("TechnicalReviewer")
+  RFQ                    RFQ[]
+  RFQDocument            RFQDocument[]
+  RFQVersion             RFQVersion[]
+  sessions               Session[]
+  roles                  UserRole[]
+
+  manager                User?                    @relation("UserManager", fields: [managerUserId], references: [id], onDelete: SetNull)
+  directReports          User[]                   @relation("UserManager")
+  ownedCustomers         Customer[]               @relation("CustomerOwner")
+  notifications          Notification[]
+  requestLogs            RequestLog[]             @relation("RequestLogUser")
+  systemEmails           SystemEmail[]            @relation("SystemEmailActor")
+  passwordResetTokens    PasswordResetToken[]
+  pricingRuleVersionsCreated  PricingRuleVersion[] @relation("PricingRuleVersionCreatedBy")
+  pricingRuleVersionsApproved PricingRuleVersion[] @relation("PricingRuleVersionApprovedBy")
+  pricingRuleVersionsRejected PricingRuleVersion[] @relation("PricingRuleVersionRejectedBy")
+  quotationPricingSnapshots   QuotationPricingSnapshot[]
+  termsVersionsCreated       TermsVersion[]
+  pdfTemplatesCreated        PdfTemplate[]
+  jobsCreated                Job[]
+  agentActionRequests        AgentActionRequest[]
+  analyticsUserQuotation     AnalyticsUserQuotation?
+
+  @@index([deletedAt])
+}
+
+model Role {
+  id        String     @id @default(cuid())
+  name      String     @unique
+  createdAt DateTime   @default(now())
+  users     UserRole[]
+}
+
+model UserRole {
+  userId     String
+  roleId     String
+  assignedAt DateTime @default(now())
+  role       Role     @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, roleId])
+  @@index([roleId])
+}
+
+model Session {
+  id        String    @id @default(cuid())
+  tokenHash String    @unique
+  userId    String
+  createdAt DateTime  @default(now())
+  expiresAt DateTime
+  revokedAt DateTime?
+  lastSeenAt DateTime @default(now())
+  ip        String?
+  userAgent String?
+  mfaVerifiedAt DateTime?
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@index([revokedAt])
+  @@index([lastSeenAt])
+}
+
+model Settings {
+  id                     String   @id @default("default")
+  companyName            String   @default("Alrouf LED")
+  companyEmail           String?
+  companyPhone           String?
+  companyAddress         String?
+  vatPercent             Decimal  @default(0)
+  termsTemplate          String   @default("")
+  approvalDiscount       Decimal  @default(0)
+  approvalMinMargin      Decimal  @default(0)
+  quotationNumberPrefix  String   @default("Q")
+  quotationNumberNext    Int      @default(1)
+  quotationNumberPadding Int      @default(5)
+  documentNumberPrefix   String   @default("DOC")
+  documentNumberNext     Int      @default(1)
+  documentNumberPadding  Int      @default(5)
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+  rfqNumberNext          Int      @default(1)
+  rfqNumberPadding       Int      @default(5)
+  rfqNumberPrefix        String   @default("RFQ")
+
+  // Workflow + SLA (hours)
+  approvalSlaHours            Int  @default(24)
+  approvalEscalationHours     Int  @default(48)
+  approvalReminderHours       Int  @default(24)
+  approvalReminderRepeatHours Int  @default(24)
+  aiKillSwitch           Boolean  @default(false)
+  featureGmailInboxSync  Boolean  @default(false)
+  featureRfqClassification Boolean @default(false)
+}
+
+enum TermsVersionStatus {
+  ACTIVE
+  RETIRED
+}
+
+model TermsVersion {
+  id            String             @id @default(cuid())
+  version       Int
+  status        TermsVersionStatus @default(ACTIVE)
+  effectiveFrom DateTime           @default(now())
+  effectiveTo   DateTime?
+  title         String             @default("Terms & Conditions")
+  body          String
+  createdByUserId String
+  createdAt     DateTime           @default(now())
+
+  createdBy User @relation(fields: [createdByUserId], references: [id], onDelete: Restrict)
+  customers Customer[]
+  quotations Quotation[]
+  documents  GeneratedDocument[]
+
+  @@unique([version])
+  @@index([status, effectiveFrom])
+  @@index([effectiveFrom, effectiveTo])
+}
+
+model PdfTemplate {
+  id            String   @id @default(cuid())
+  name          String
+  isActive      Boolean  @default(true)
+  logoKey       String?
+  headerKey     String?
+  brandColor    String?  // hex, e.g. #0B3A78
+  brandSoftColor String?
+  footerText    String?
+  createdByUserId String
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  createdBy User @relation(fields: [createdByUserId], references: [id], onDelete: Restrict)
+  customers Customer[]
+  quotations Quotation[]
+  documents  GeneratedDocument[]
+
+  @@index([isActive])
+}
+
+model Product {
+  id                 String              @id @default(cuid())
+  sku                String              @unique
+  name               String
+  category           ProductCategory     @default(COMMERCIAL)
+  tags               String[]            @default([])
+  imageKey           String?
+  datasheetKey       String?
+  description        String?
+  isActive           Boolean             @default(true)
+  deletedAt          DateTime?
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime            @updatedAt
+  pricingRules       PricingRule[]
+  variants           ProductVariant[]
+  quotationLineItems QuotationLineItem[]
+
+  @@index([isActive])
+  @@index([category])
+  @@index([deletedAt])
+}
+
+model ProductVariant {
+  id                 String              @id @default(cuid())
+  productId          String
+  code               String              @unique
+  wattage            String?
+  cct                String?
+  size               String?
+  basePrice          Decimal
+  isActive           Boolean             @default(true)
+  deletedAt          DateTime?
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime            @updatedAt
+  ambientMaxC        Int?
+  ambientMinC        Int?
+  beamAngle          String?
+  cri                Int?
+  driverType         String?
+  exMarking          String?
+  exScheme           String?
+  gasGroup           String?
+  hazardousZone      String?
+  impactIK           String?
+  ingressIP          String?
+  lumens             Int?
+  material           String?
+  mounting           String?
+  tempClass          String?
+  voltageRange       String?
+  pricingRules       PricingRule[]
+  product            Product             @relation(fields: [productId], references: [id], onDelete: Cascade)
+  quotationLineItems QuotationLineItem[]
+
+  @@index([productId])
+  @@index([isActive])
+  @@index([deletedAt])
+}
+
+model Customer {
+  id         String       @id @default(cuid())
+  type       CustomerType @default(COMPANY)
+  name       String
+  email      String?
+  phone      String?
+  address    String?
+  vatId      String?
+  ownerUserId String?
+  pdfTemplateId String?
+  termsVersionId String?
+  isActive   Boolean      @default(true)
+  deletedAt  DateTime?
+  createdAt  DateTime     @default(now())
+  updatedAt  DateTime     @updatedAt
+  quotations Quotation[]
+  RFQ        RFQ[]
+  owner      User?        @relation("CustomerOwner", fields: [ownerUserId], references: [id], onDelete: SetNull)
+  pdfTemplate PdfTemplate? @relation(fields: [pdfTemplateId], references: [id], onDelete: SetNull)
+  termsVersion TermsVersion? @relation(fields: [termsVersionId], references: [id], onDelete: SetNull)
+
+  @@index([type])
+  @@index([isActive])
+  @@index([ownerUserId])
+  @@index([deletedAt])
+}
+
+model PricingRule {
+  id        String           @id @default(cuid())
+  name      String
+  scope     PricingRuleScope
+  isActive  Boolean          @default(true)
+  deletedAt DateTime?
+  productId String?
+  variantId String?
+  category  ProductCategory?
+  createdAt DateTime         @default(now())
+  updatedAt DateTime         @updatedAt
+  tiers     DiscountTier[]
+  versions  PricingRuleVersion[]
+  product   Product?         @relation(fields: [productId], references: [id], onDelete: Cascade)
+  variant   ProductVariant?  @relation(fields: [variantId], references: [id], onDelete: Cascade)
+
+  @@index([scope])
+  @@index([isActive])
+  @@index([productId])
+  @@index([variantId])
+  @@index([category])
+  @@index([deletedAt])
+}
+
+model PricingRuleVersion {
+  id               String                  @id @default(cuid())
+  pricingRuleId    String
+  version          Int
+  status           PricingRuleVersionStatus @default(DRAFT)
+  isActive         Boolean                 @default(true)
+  effectiveFrom    DateTime                @default(now())
+  effectiveTo      DateTime?
+  reason           String?
+  createdByUserId  String
+  createdAt        DateTime                @default(now())
+  approvedByUserId String?
+  approvedAt       DateTime?
+  rejectedByUserId String?
+  rejectedAt       DateTime?
+
+  pricingRule PricingRule @relation(fields: [pricingRuleId], references: [id], onDelete: Cascade)
+  tiers       PricingRuleVersionTier[]
+  createdBy   User        @relation("PricingRuleVersionCreatedBy", fields: [createdByUserId], references: [id])
+  approvedBy  User?       @relation("PricingRuleVersionApprovedBy", fields: [approvedByUserId], references: [id])
+  rejectedBy  User?       @relation("PricingRuleVersionRejectedBy", fields: [rejectedByUserId], references: [id])
+
+  @@unique([pricingRuleId, version])
+  @@index([pricingRuleId, status])
+  @@index([status, effectiveFrom])
+  @@index([effectiveFrom, effectiveTo])
+}
+
+model PricingRuleVersionTier {
+  id                 String   @id @default(cuid())
+  pricingRuleVersionId String
+  minQuantity        Int
+  discountPercent    Decimal
+  createdAt          DateTime @default(now())
+
+  pricingRuleVersion PricingRuleVersion @relation(fields: [pricingRuleVersionId], references: [id], onDelete: Cascade)
+
+  @@unique([pricingRuleVersionId, minQuantity])
+  @@index([pricingRuleVersionId])
+}
+
+model DiscountTier {
+  id              String      @id @default(cuid())
+  pricingRuleId   String
+  minQuantity     Int
+  discountPercent Decimal
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+  pricingRule     PricingRule @relation(fields: [pricingRuleId], references: [id], onDelete: Cascade)
+
+  @@unique([pricingRuleId, minQuantity])
+  @@index([pricingRuleId])
+}
+
+model GeneratedDocument {
+  id              String       @id @default(cuid())
+  type            DocumentType
+  quotationId     String
+  documentNumber  String?
+  quotationRevision Int        @default(1)
+  watermarked     Boolean      @default(false)
+  pricingSnapshotRevision Int  @default(0)
+  pdfTemplateId   String?
+  termsVersionId  String?
+  fileKey         String
+  contentHash     String?
+  createdByUserId String
+  createdAt       DateTime     @default(now())
+  createdBy       User         @relation(fields: [createdByUserId], references: [id])
+  quotation       Quotation    @relation(fields: [quotationId], references: [id], onDelete: Cascade)
+  pdfTemplate     PdfTemplate? @relation(fields: [pdfTemplateId], references: [id], onDelete: SetNull)
+  termsVersion    TermsVersion? @relation(fields: [termsVersionId], references: [id], onDelete: SetNull)
+
+  @@index([quotationId])
+  @@index([type])
+  @@index([fileKey])
+  @@unique([quotationId, type, quotationRevision, watermarked])
+}
+
+model QuotationEmail {
+  id          String    @id @default(cuid())
+  quotationId String
+  idempotencyKey String?
+  to          String
+  cc          String?
+  subject     String
+  bodyText    String?
+  status      String
+  provider    String?
+  messageId   String?   // provider message id (SMTP: RFC Message-ID; Gmail: internal id)
+  threadId    String?   // provider thread id (Gmail)
+  rfcMessageId String?  // RFC Message-ID used for reply correlation
+  error       String?
+  deliveredAt DateTime?
+  sendingAt   DateTime?
+  sendingBy   String?
+  sentAt      DateTime  @default(now())
+  actorUserId String
+  actor       User      @relation(fields: [actorUserId], references: [id])
+  quotation   Quotation @relation(fields: [quotationId], references: [id], onDelete: Cascade)
+  inboundEmails InboundEmail[]
+
+  @@index([quotationId])
+  @@index([sentAt])
+  @@index([rfcMessageId])
+  @@index([idempotencyKey])
+}
+
+model InboundEmail {
+  id                String   @id @default(cuid())
+  provider          String
+  providerMessageId String
+  providerThreadId  String?
+  rfcMessageId      String?
+  inReplyTo         String?
+  references        String[]
+  from              String
+  to                String
+  cc                String?
+  subject           String
+  textBody          String?
+  snippet           String?
+  receivedAt        DateTime
+  rawHeaders        Json?
+  quotationId       String?
+  quotationEmailId  String?
+  rfqId             String?
+  rfqVersionId      String?
+  createdAt         DateTime @default(now())
+
+  quotation      Quotation?      @relation(fields: [quotationId], references: [id], onDelete: SetNull)
+  quotationEmail QuotationEmail? @relation(fields: [quotationEmailId], references: [id], onDelete: SetNull)
+  rfq           RFQ?            @relation(fields: [rfqId], references: [id], onDelete: SetNull)
+  rfqVersion    RFQVersion?     @relation(fields: [rfqVersionId], references: [id], onDelete: SetNull)
+
+  @@unique([provider, providerMessageId])
+  @@index([receivedAt])
+  @@index([quotationId])
+  @@index([quotationEmailId])
+  @@index([inReplyTo])
+  @@index([rfqId])
+  @@index([rfqVersionId])
+}
+
+model AuditLog {
+  id          String   @id @default(cuid())
+  entityType  String
+  entityId    String
+  action      String
+  actorUserId String
+  nonce       String?
+  prevHash    String?
+  hash        String?
+  metadata    Json?
+  createdAt   DateTime @default(now())
+  actor       User     @relation(fields: [actorUserId], references: [id])
+
+  @@unique([hash])
+  @@index([entityType, entityId])
+  @@index([action])
+  @@index([createdAt])
+}
+
+model Quotation {
+  id              String                   @id @default(cuid())
+  quotationNumber String                   @unique
+  status          QuotationStatus          @default(DRAFT)
+  segment         String                   @default("UNSPECIFIED")
+  customerId      String
+  createdByUserId String
+  revision        Int                      @default(1)
+  issuedAt        DateTime                 @default(now())
+  expiryDate      DateTime?
+  currency        String                   @default("SAR")
+  internalNotes   String?
+  customerNotes   String?
+  quoteDiscounts  Json?
+  fees            Json?
+  taxPercent      Decimal                  @default(0)
+  totalsSnapshot  Json?
+  pricingEffectiveAt      DateTime?
+  pricingSnapshotRevision Int      @default(0)
+  pricingSnapshotHash     String?
+  pricingSnapshotSig      String?
+  technicalReviewStatus   TechnicalReviewStatus @default(PENDING)
+  technicalReviewNotes    String?
+  technicalReviewedByUserId String?
+  technicalReviewedAt     DateTime?
+  pdfTemplateId   String?
+  termsVersionId  String?
+  createdAt       DateTime                 @default(now())
+  updatedAt       DateTime                 @updatedAt
+  documents       GeneratedDocument[]
+  createdBy       User                     @relation("QuotationCreatedBy", fields: [createdByUserId], references: [id])
+  customer        Customer                 @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  pdfTemplate     PdfTemplate?             @relation(fields: [pdfTemplateId], references: [id], onDelete: SetNull)
+  termsVersion    TermsVersion?            @relation(fields: [termsVersionId], references: [id], onDelete: SetNull)
+  emails          QuotationEmail[]
+  inboundEmails   InboundEmail[]
+  lineItems       QuotationLineItem[]
+  statusHistory   QuotationStatusHistory[]
+  notifications   Notification[]
+  pricingSnapshots QuotationPricingSnapshot[]
+  rfqs           RFQ[]
+  technicalReviewer User?                  @relation("TechnicalReviewer", fields: [technicalReviewedByUserId], references: [id], onDelete: SetNull)
+
+  @@index([customerId])
+  @@index([status])
+  @@index([segment])
+  @@index([technicalReviewStatus])
+  @@index([revision])
+}
+
+model QuotationPricingSnapshot {
+  id          String   @id @default(cuid())
+  quotationId String
+  revision    Int
+  effectiveAt DateTime
+  snapshot    Json
+  hash        String
+  signature   String?
+  createdByUserId String
+  createdAt   DateTime @default(now())
+
+  quotation Quotation @relation(fields: [quotationId], references: [id], onDelete: Cascade)
+  createdBy User      @relation(fields: [createdByUserId], references: [id])
+
+  @@unique([quotationId, revision])
+  @@index([quotationId, createdAt])
+  @@index([hash])
+}
+
+model Notification {
+  id              String   @id @default(cuid())
+  recipientUserId String
+  type            String
+  title           String
+  body            String?
+  quotationId     String?
+  entityType      String?
+  entityId        String?
+  metadata        Json?
+  readAt          DateTime?
+  createdAt       DateTime @default(now())
+
+  recipient User      @relation(fields: [recipientUserId], references: [id], onDelete: Cascade)
+  quotation Quotation? @relation(fields: [quotationId], references: [id], onDelete: Cascade)
+
+  @@index([recipientUserId, readAt])
+  @@index([createdAt])
+  @@index([entityType, entityId])
+  @@index([quotationId])
+}
+
+model RequestLog {
+  id           String   @id @default(cuid())
+  requestId    String?
+  method       String
+  path         String
+  route        String
+  status       Int
+  durationMs   Int
+  userId       String?
+  errorName    String?
+  errorMessage String?
+  createdAt    DateTime @default(now())
+
+  user User? @relation("RequestLogUser", fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+  @@index([route, createdAt])
+  @@index([status, createdAt])
+  @@index([userId, createdAt])
+}
+
+model SystemEmail {
+  id          String   @id @default(cuid())
+  kind        String
+  provider    String
+  idempotencyKey String?
+  to          String
+  cc          String?
+  subject     String
+  bodyText    String?
+  status      String
+  messageId   String?
+  threadId    String?
+  rfcMessageId String?
+  error       String?
+  requestId   String?
+  actorUserId String?
+  deliveredAt DateTime?
+  sendingAt   DateTime?
+  sendingBy   String?
+  createdAt   DateTime @default(now())
+
+  actor User? @relation("SystemEmailActor", fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+  @@index([status, createdAt])
+  @@index([kind, createdAt])
+  @@index([actorUserId, createdAt])
+  @@index([idempotencyKey])
+  @@index([requestId, createdAt])
+}
+
+model PasswordResetToken {
+  id        String   @id @default(cuid())
+  userId    String
+  tokenHash String   @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  requestedIp String?
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([expiresAt])
+  @@index([usedAt])
+}
+
+model QuotationLineItem {
+  id                  String         @id @default(cuid())
+  quotationId         String
+  productId           String
+  variantId           String
+  skuSnapshot         String
+  variantCodeSnapshot String
+  quantity            Int
+  unitPrice           Decimal
+  discounts           Json?
+  notes               String?
+  sortOrder           Int            @default(0)
+  createdAt           DateTime       @default(now())
+  updatedAt           DateTime       @updatedAt
+  product             Product        @relation(fields: [productId], references: [id])
+  quotation           Quotation      @relation(fields: [quotationId], references: [id], onDelete: Cascade)
+  variant             ProductVariant @relation(fields: [variantId], references: [id])
+
+  @@index([quotationId])
+  @@index([productId])
+  @@index([variantId])
+}
+
+model QuotationStatusHistory {
+  id          String           @id @default(cuid())
+  quotationId String
+  fromStatus  QuotationStatus?
+  toStatus    QuotationStatus
+  actorUserId String
+  reason      String?
+  createdAt   DateTime         @default(now())
+  actor       User             @relation("QuotationStatusActor", fields: [actorUserId], references: [id])
+  quotation   Quotation        @relation(fields: [quotationId], references: [id], onDelete: Cascade)
+
+  @@index([quotationId])
+  @@index([actorUserId])
+  @@index([toStatus])
+}
+
+model RFQ {
+  id              String       @id
+  rfqNumber       String       @unique
+  status          RFQStatus    @default(NEW)
+  customerId      String?
+  quotationId     String?
+  projectName     String?
+  siteLocation    String?
+  segment         String       @default("UNSPECIFIED")
+  receivedAt      DateTime     @default(now())
+  dueAt           DateTime?
+  createdByUserId String
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime
+  User            User         @relation(fields: [createdByUserId], references: [id])
+  Customer        Customer?    @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  Quotation       Quotation?   @relation(fields: [quotationId], references: [id], onDelete: SetNull)
+  RFQVersion      RFQVersion[]
+  inboundEmails   InboundEmail[]
+
+  @@index([customerId])
+  @@index([quotationId])
+  @@index([dueAt])
+  @@index([receivedAt])
+  @@index([status])
+}
+
+model RFQDocument {
+  id               String     @id
+  rfqVersionId     String
+  fileKey          String     @unique
+  originalName     String
+  mimeType         String
+  sizeBytes        Int
+  sha256           String
+  uploadedByUserId String
+  uploadedAt       DateTime   @default(now())
+  RFQVersion       RFQVersion @relation(fields: [rfqVersionId], references: [id], onDelete: Cascade)
+  User             User       @relation(fields: [uploadedByUserId], references: [id])
+
+  @@index([rfqVersionId])
+  @@index([uploadedAt])
+}
+
+model RFQLineItem {
+  id           String     @id
+  rfqVersionId String
+  lineNumber   Int
+  description  String
+  quantity     Decimal?
+  unit         String?
+  clientSpecification  String?
+  proposedSpecification String?
+  make         String?
+  origin       String?
+  referenceImages Json?
+  unitPrice    Decimal?  @db.Decimal(12, 2)
+  totalPrice   Decimal?  @db.Decimal(14, 2)
+  constraints  Json?
+  confidence   Decimal?
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime
+  RFQVersion   RFQVersion @relation(fields: [rfqVersionId], references: [id], onDelete: Cascade)
+
+  @@index([lineNumber])
+  @@index([rfqVersionId])
+}
+
+model RFQVersion {
+  id              String          @id
+  rfqId           String
+  versionNumber   Int
+  source          RFQIntakeSource @default(UPLOAD)
+  notes           String?
+  quoteExpiryDate DateTime?
+  quoteDiscountPercent Decimal?   @db.Decimal(10, 2)
+  quoteMarginPercent   Decimal?   @db.Decimal(10, 2)
+  quoteNotes      String?
+  createdByUserId String
+  createdAt       DateTime        @default(now())
+  extractedJson   Json?
+  inboundEmails   InboundEmail[]
+  RFQDocument     RFQDocument[]
+  RFQLineItem     RFQLineItem[]
+  User            User            @relation(fields: [createdByUserId], references: [id])
+  RFQ             RFQ             @relation(fields: [rfqId], references: [id], onDelete: Cascade)
+
+  @@unique([rfqId, versionNumber])
+  @@index([createdAt])
+  @@index([rfqId])
+}
+
+enum ProductCategory {
+  AVIATION
+  HELIDECK
+  SOLAR_WARNING
+  HAZARDOUS_AREA
+  LIGHT_TOWERS
+  LIGHTING_CONTROL
+  EMERGENCY
+  INDUSTRIAL
+  COMMERCIAL
+}
+
+enum CustomerType {
+  COMPANY
+  PERSON
+}
+
+enum QuotationStatus {
+  DRAFT
+  PENDING_APPROVAL
+  APPROVED
+  REJECTED
+  SENT
+  WON
+  LOST
+  EXPIRED
+}
+
+enum TechnicalReviewStatus {
+  PENDING
+  COMPLETED
+}
+
+enum PricingRuleScope {
+  VARIANT
+  PRODUCT
+  CATEGORY
+}
+
+enum PricingRuleVersionStatus {
+  DRAFT
+  PENDING_APPROVAL
+  ACTIVE
+  REJECTED
+  RETIRED
+}
+
+enum DocumentType {
+  QUOTATION_PDF
+}
+
+enum JobType {
+  QUOTATION_PDF_GENERATE
+  QUOTATION_EMAIL_SEND
+  SYSTEM_EMAIL_SEND
+  RAG_EMBED
+  GMAIL_INBOX_SYNC
+  RFQ_EMAIL_CLASSIFY
+}
+
+enum JobStatus {
+  PENDING
+  RUNNING
+  SUCCEEDED
+  FAILED
+  DEAD_LETTER
+  CANCELED
+}
+
+model Job {
+  id           String    @id @default(cuid())
+  type         JobType
+  status       JobStatus @default(PENDING)
+  idempotencyKey String?
+  payload      Json
+  result       Json?
+  error        String?
+  createdByUserId String?
+  replayOfJobId String?
+  createdAt    DateTime  @default(now())
+  runAt        DateTime  @default(now())
+  startedAt    DateTime?
+  finishedAt   DateTime?
+  attempts     Int       @default(0)
+  maxAttempts  Int       @default(5)
+  lockedAt     DateTime?
+  lockedBy     String?
+  leaseExpiresAt DateTime?
+  heartbeatAt   DateTime?
+
+  createdBy User? @relation(fields: [createdByUserId], references: [id], onDelete: SetNull)
+
+  @@index([status, runAt])
+  @@index([type, status])
+  @@index([createdAt])
+  @@index([replayOfJobId])
+  @@index([leaseExpiresAt])
+  @@index([idempotencyKey])
+  @@unique([type, idempotencyKey])
+}
+
+enum AgentActionType {
+  CREATE_QUOTATION
+  APPROVE_QUOTATION
+  SEND_QUOTATION_EMAIL
+  CREATE_CUSTOMER
+  CREATE_PRODUCT
+}
+
+enum AgentActionStatus {
+  PENDING_CONFIRMATION
+  CONFIRMED
+  REJECTED
+  EXECUTED
+  FAILED
+}
+
+model AgentActionRequest {
+  id            String           @id @default(cuid())
+  type          AgentActionType
+  status        AgentActionStatus @default(PENDING_CONFIRMATION)
+  actorUserId   String
+  confirmationToken String       @unique
+  request       Json
+  summary       String
+  result        Json?
+  error         String?
+  createdAt     DateTime         @default(now())
+  confirmedAt   DateTime?
+  executedAt    DateTime?
+
+  actor User @relation(fields: [actorUserId], references: [id], onDelete: Cascade)
+
+  @@index([actorUserId, createdAt])
+  @@index([status, createdAt])
+  @@index([type, status])
+}
+
+model AnalyticsUserQuotation {
+  id                 String   @id @default(cuid())
+  userId             String   @unique
+  quotationsCreated  Int      @default(0)
+  quotationsApproved Int      @default(0)
+  quotationsSent     Int      @default(0)
+  approvalsCount     Int      @default(0)
+  approvalsTotalSeconds Int   @default(0)
+  updatedAt          DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+enum RFQIntakeSource {
+  UPLOAD
+  EMAIL
+}
+
+enum RFQStatus {
+  NEW
+  IN_REVIEW
+  NEEDS_CLARIFICATION
+  QUOTING
+  QUOTED
+  CLOSED
+}
